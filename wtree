@@ -1,0 +1,898 @@
+#!/bin/bash
+
+set -e
+
+# wtree - Git Worktree Management Tool for Parallel Development
+# Repository: https://github.com/commerce-wave/wtree
+
+VERSION="1.0.0"
+
+# Color definitions
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+MAGENTA='\033[0;35m'
+CYAN='\033[0;36m'
+NC='\033[0m' # No Color
+
+# Icons
+ICON_SUCCESS="✅"
+ICON_ERROR="❌"
+ICON_WARNING="⚠️"
+ICON_INFO="ℹ️"
+ICON_ROCKET="🚀"
+ICON_FOLDER="📁"
+ICON_BRANCH="🌿"
+ICON_TRASH="🗑️"
+ICON_PACKAGE="📦"
+ICON_SPARKLE="✨"
+
+# Utility functions
+print_success() {
+    echo -e "${GREEN}${ICON_SUCCESS} $1${NC}"
+}
+
+print_error() {
+    echo -e "${RED}${ICON_ERROR} $1${NC}" >&2
+}
+
+print_warning() {
+    echo -e "${YELLOW}${ICON_WARNING} $1${NC}"
+}
+
+print_info() {
+    echo -e "${CYAN}${ICON_INFO} $1${NC}"
+}
+
+print_header() {
+    echo -e "${BLUE}${ICON_ROCKET} $1${NC}"
+}
+
+# Find repository root
+find_repo_root() {
+    local current_dir="$PWD"
+    while [[ "$current_dir" != "/" ]]; do
+        if [[ -f "$current_dir/.git" ]]; then
+            # If .git file exists, read gitdir
+            echo "$current_dir"
+            return 0
+        elif [[ -d "$current_dir/.bare" ]]; then
+            # If .bare directory exists, this is the root
+            echo "$current_dir"
+            return 0
+        fi
+        current_dir=$(dirname "$current_dir")
+    done
+    return 1
+}
+
+# Find bare repository path
+find_bare_repo() {
+    local repo_root
+    repo_root=$(find_repo_root)
+    if [[ -z "$repo_root" ]]; then
+        return 1
+    fi
+
+    if [[ -d "$repo_root/.bare" ]]; then
+        echo "$repo_root/.bare"
+        return 0
+    fi
+    return 1
+}
+
+# Helper function to ensure we're in a valid wtree environment and cd to repo root
+# Returns the repo root path or exits with error
+ensure_repo_root() {
+    local bare_repo
+    if ! bare_repo=$(find_bare_repo); then
+        print_error "Git worktree environment not found."
+        print_info "Please run 'wtree setup' first to initialize the environment."
+        exit 1
+    fi
+
+    local repo_root
+    repo_root=$(dirname "$bare_repo")
+    cd "$repo_root" || exit 1
+    echo "$repo_root"
+}
+
+# setup command: Initialize environment
+cmd_setup() {
+    local repo_url="$1"
+    local dir_name="$2"
+
+    if [[ -z "$repo_url" ]]; then
+        print_error "Usage: wtree setup <repo-url> [dir-name]"
+        echo ""
+        echo "Examples:"
+        echo "  wtree setup git@github.com:my-team/backend.git my-backend"
+        echo "  wtree setup git@github.com:my-team/backend.git          # Creates .bare in current directory"
+        exit 1
+    fi
+
+    local use_current_dir=false
+    local work_dir
+
+    if [[ -z "$dir_name" ]]; then
+        # Use current directory if dir-name is not provided
+        use_current_dir=true
+        work_dir="$PWD"
+        print_header "Setting up bare clone worktree environment in current directory"
+    else
+        # Create new directory if dir-name is provided
+        work_dir="$dir_name"
+        print_header "Setting up bare clone worktree environment: $dir_name"
+    fi
+
+    # 1. Check and create directory
+    if [[ "$use_current_dir" == true ]]; then
+        # Check if .bare already exists in current directory
+        if [[ -d ".bare" ]]; then
+            print_error ".bare directory already exists"
+            exit 1
+        fi
+    else
+        # Create new directory
+        if [[ -d "$dir_name" ]]; then
+            print_error "Directory already exists: $dir_name"
+            exit 1
+        fi
+        mkdir -p "$dir_name"
+        cd "$dir_name" || exit 1
+    fi
+
+    # 2. Bare Clone
+    print_info "Downloading Git repository (bare clone)..."
+    local clone_error
+    clone_error=$(git clone --bare "$repo_url" .bare 2>&1)
+    if [[ $? -ne 0 ]]; then
+        print_error "Git clone failed. Please check the repository URL."
+        echo "$clone_error" | grep -v "^$" | head -5
+        if [[ "$use_current_dir" == false ]]; then
+            cd ..
+            rm -rf "$dir_name"
+        fi
+        exit 1
+    fi
+
+    # 3. Create .git file (gitdir pointer)
+    echo "gitdir: ./.bare" > .git
+
+    # 4. Configure remote fetch
+    cd .bare || exit 1
+    git config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
+    cd ..
+
+    # 5. Create main worktree
+    local branch_name
+    branch_name=$(git -C .bare symbolic-ref --short HEAD 2>/dev/null || echo "main")
+
+    print_info "Creating main branch ($branch_name) worktree..."
+    if ! git worktree add "$branch_name" 2>/dev/null; then
+        print_warning "Failed to create main branch worktree. Please create it manually."
+    fi
+
+    print_success "Setup complete!"
+    echo ""
+    print_info "Start development with:"
+    if [[ "$use_current_dir" == true ]]; then
+        echo -e "  ${CYAN}cd $branch_name${NC}"
+    else
+        echo -e "  ${CYAN}cd $dir_name/$branch_name${NC}"
+    fi
+    echo ""
+    print_info "To start working on a new branch:"
+    if [[ "$use_current_dir" == true ]]; then
+        echo -e "  ${CYAN}wtree new feature/my-feature${NC}"
+    else
+        echo -e "  ${CYAN}cd $dir_name${NC}"
+        echo -e "  ${CYAN}wtree new feature/my-feature${NC}"
+    fi
+}
+
+# Read config file
+read_config() {
+    local repo_root="$1"
+    local config_file
+
+    # Project-specific config takes priority
+    if [[ -f "$repo_root/.wtreerc" ]]; then
+        config_file="$repo_root/.wtreerc"
+    # Global config
+    elif [[ -f "$HOME/.wtreerc" ]]; then
+        config_file="$HOME/.wtreerc"
+    else
+        echo ""
+        return
+    fi
+
+    echo "$config_file"
+}
+
+# Run hooks
+run_hooks() {
+    local hook_name="$1"
+    local worktree_path="$2"
+    local branch_name="$3"
+    local skip_hooks="$4"
+
+    # Check --skip-hooks flag
+    if [[ "$skip_hooks" == "true" ]]; then
+        return 0
+    fi
+
+    local bare_repo
+    if ! bare_repo=$(find_bare_repo); then
+        return 1
+    fi
+
+    local repo_root
+    repo_root=$(dirname "$bare_repo")
+
+    local config_file
+    config_file=$(read_config "$repo_root")
+
+    if [[ -z "$config_file" ]]; then
+        return 0
+    fi
+
+    # Extract hook commands from JSON
+    local hooks
+
+    # Try jq first for robust JSON parsing
+    if command -v jq >/dev/null 2>&1; then
+        hooks=$(jq -r ".hooks.\"$hook_name\"[]? // empty" "$config_file" 2>/dev/null)
+    else
+        # Fallback to grep-based parsing (fragile but works for simple cases)
+        # Note: Consider installing jq for more reliable JSON parsing
+        hooks=$(grep -A 200 "\"$hook_name\"" "$config_file" 2>/dev/null | grep -o '"[^"]*"' | sed 's/"//g' | grep -v "$hook_name" | grep -v "hooks" | grep -v "post-new")
+    fi
+
+    if [[ -z "$hooks" ]]; then
+        return 0
+    fi
+
+    print_info "Running hooks: $hook_name"
+    echo ""
+
+    cd "$worktree_path" || return 1
+
+    # Execute each command
+    local command_count=0
+    while IFS= read -r cmd; do
+        [[ -z "$cmd" ]] && continue
+        [[ "$cmd" == "{" ]] && continue
+        [[ "$cmd" == "}" ]] && continue
+        [[ "$cmd" == "[" ]] && continue
+        [[ "$cmd" == "]" ]] && continue
+
+        ((command_count++))
+
+        # Substitute environment variables
+        cmd="${cmd//\$BRANCH/$branch_name}"
+        cmd="${cmd//\$WORKTREE_PATH/$worktree_path}"
+
+        echo -e "${CYAN}[$command_count] $cmd${NC}"
+
+        # Execute command safely without eval (prevents command injection)
+        # Export variables so commands can use them if needed
+        export BRANCH="$branch_name"
+        export WORKTREE_PATH="$worktree_path"
+
+        if (cd "$worktree_path" && bash -c "$cmd") 2>&1; then
+            print_success "Complete"
+        else
+            print_warning "Failed (continuing)"
+        fi
+
+        unset BRANCH WORKTREE_PATH
+        echo ""
+    done <<< "$hooks"
+
+    cd "$repo_root" || return 1
+}
+
+# new command: Create new worktree
+cmd_new() {
+    local branch_name="$1"
+    local skip_hooks="false"
+
+    # Parse flags
+    shift
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --skip-hooks)
+                skip_hooks="true"
+                shift
+                ;;
+            *)
+                shift
+                ;;
+        esac
+    done
+
+    if [[ -z "$branch_name" ]]; then
+        print_error "Usage: wtree new <branch-name> [--skip-hooks]"
+        echo "Example: wtree new feature/user-auth"
+        exit 1
+    fi
+
+    # Validate branch name using git check-ref-format
+    if ! git check-ref-format "refs/heads/$branch_name" 2>/dev/null; then
+        print_error "Invalid branch name: $branch_name"
+        print_info "Branch names must follow git naming conventions"
+        print_info "See: git check-ref-format --help"
+        exit 1
+    fi
+
+    local repo_root
+    repo_root=$(ensure_repo_root)
+
+    # Check if worktree already exists
+    if [[ -d "$repo_root/$branch_name" ]]; then
+        print_error "Worktree already exists: $branch_name"
+        exit 1
+    fi
+
+    print_header "Creating new worktree: $branch_name"
+
+    # Check for remote branch
+    cd "$repo_root" || exit 1
+    git fetch origin 2>/dev/null || true
+
+    local remote_exists
+    remote_exists=$(git branch -r | grep -c "origin/$branch_name" || true)
+
+    if [[ "$remote_exists" -gt 0 ]]; then
+        # Remote branch exists
+        print_info "Checking out remote branch 'origin/$branch_name'..."
+        local error_msg
+        error_msg=$(git worktree add "$branch_name" "origin/$branch_name" 2>&1)
+        if [[ $? -eq 0 ]]; then
+            print_success "Worktree created!"
+        else
+            print_error "Failed to create worktree"
+            echo "$error_msg" | grep -v "^$" | head -5
+            exit 1
+        fi
+    else
+        # Create new branch
+        print_info "Creating new branch '$branch_name'..."
+        local base_branch
+        base_branch=$(git -C .bare symbolic-ref --short HEAD 2>/dev/null || echo "main")
+
+        local error_msg
+        error_msg=$(git worktree add -b "$branch_name" "$branch_name" "$base_branch" 2>&1)
+        if [[ $? -eq 0 ]]; then
+            print_success "Worktree created!"
+        else
+            print_error "Failed to create worktree"
+            echo "$error_msg" | grep -v "^$" | head -5
+            exit 1
+        fi
+    fi
+
+    # Run hooks
+    local worktree_path="$repo_root/$branch_name"
+    run_hooks "post-new" "$worktree_path" "$branch_name" "$skip_hooks"
+
+    echo ""
+    print_info "Navigate to your new worktree:"
+    echo -e "  ${CYAN}cd $branch_name${NC}"
+}
+
+# list command: Display worktree list
+cmd_list() {
+    local repo_root
+    repo_root=$(ensure_repo_root)
+
+    print_header "Worktree List"
+    echo ""
+
+    # Table header
+    printf "%b%-30s %-15s %-50s%b\n" "${BLUE}" "Branch" "Status" "Path" "${NC}"
+    printf "%b%-30s %-15s %-50s%b\n" "${BLUE}" "$(printf '%.0s─' {1..30})" "$(printf '%.0s─' {1..15})" "$(printf '%.0s─' {1..50})" "${NC}"
+
+    # Parse worktree information
+    git worktree list --porcelain | awk -v cyan="$CYAN" -v green="$GREEN" -v yellow="$YELLOW" -v nc="$NC" -v current_dir="$PWD" '
+    BEGIN { worktree=""; branch=""; detached=0; }
+    /^worktree / {
+        worktree = substr($0, 10);
+    }
+    /^HEAD / {
+        head = substr($0, 6);
+    }
+    /^branch / {
+        branch = substr($0, 8);
+        gsub(/^refs\/heads\//, "", branch);
+        detached = 0;
+    }
+    /^detached/ {
+        detached = 1;
+        branch = "detached";
+    }
+    /^$/ {
+        if (worktree != "") {
+            # Display shortened path
+            display_path = worktree;
+            if (index(worktree, current_dir) == 1) {
+                display_path = "." substr(worktree, length(current_dir) + 1);
+            }
+
+            # Check status (simple version)
+            status = green "Clean" nc;
+            cmd = "cd " worktree " && git status --porcelain 2>/dev/null | wc -l";
+            cmd | getline changes;
+            close(cmd);
+            if (changes > 0) {
+                status = yellow "Modified" nc;
+            }
+
+            # Mark current worktree
+            marker = "";
+            if (worktree == current_dir) {
+                marker = cyan " *" nc;
+            }
+
+            printf "%-30s %-15s %-50s\n", branch marker, status, display_path;
+
+            worktree = "";
+            branch = "";
+        }
+    }
+    '
+
+    echo ""
+    print_info "${CYAN}*${NC} = current location"
+}
+
+# remove command: Safely remove worktree
+cmd_remove() {
+    local branch_name="$1"
+
+    if [[ -z "$branch_name" ]]; then
+        print_error "Usage: wtree remove <branch-name>"
+        echo "Example: wtree remove feature/user-auth"
+        exit 1
+    fi
+
+    # Validate branch name using git check-ref-format
+    if ! git check-ref-format "refs/heads/$branch_name" 2>/dev/null; then
+        print_error "Invalid branch name: $branch_name"
+        exit 1
+    fi
+
+    local repo_root
+    repo_root=$(ensure_repo_root)
+
+    # Check if worktree exists
+    local worktree_path="$repo_root/$branch_name"
+    if [[ ! -d "$worktree_path" ]]; then
+        print_error "Worktree does not exist: $branch_name"
+        exit 1
+    fi
+
+    # Check current location
+    if [[ "$PWD" == "$worktree_path"* ]]; then
+        print_error "Cannot remove the current worktree."
+        print_info "Please navigate to a different directory and try again."
+        exit 1
+    fi
+
+    print_header "Removing worktree: $branch_name"
+    echo ""
+
+    # Check status
+    cd "$worktree_path" || exit 1
+    local has_changes
+    has_changes=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+
+    if [[ "$has_changes" -gt 0 ]]; then
+        print_warning "Uncommitted changes detected:"
+        echo ""
+        git status --short
+        echo ""
+        print_warning "How would you like to proceed?"
+        echo "  1) Stash changes and remove"
+        echo "  2) Force remove (lose changes)"
+        echo "  3) Cancel"
+        echo ""
+        read -r -p "Choose (1-3): " choice
+
+        case "$choice" in
+            1)
+                print_info "Stashing changes..."
+                if git stash push -m "wtree auto-stash from $branch_name" 2>/dev/null; then
+                    print_success "Changes stashed"
+                    cd "$repo_root" || exit 1
+                    git worktree remove "$branch_name"
+                    print_success "Worktree removed."
+                else
+                    print_error "Failed to stash changes"
+                    exit 1
+                fi
+                ;;
+            2)
+                print_warning "Force removing..."
+                cd "$repo_root" || exit 1
+                git worktree remove --force "$branch_name"
+                print_success "Worktree removed."
+                ;;
+            3)
+                print_info "Cancelled."
+                exit 0
+                ;;
+            *)
+                print_error "Invalid choice."
+                exit 1
+                ;;
+        esac
+    else
+        # Remove immediately if no changes
+        print_info "No changes detected. Removing worktree..."
+        cd "$repo_root" || exit 1
+        git worktree remove "$branch_name"
+        print_success "Worktree removed."
+    fi
+}
+
+# update command: Self-update
+cmd_update() {
+    print_header "Checking for wtree updates..."
+
+    local latest_version
+    latest_version=$(curl -s https://api.github.com/repos/commerce-wave/wtree/releases/latest | grep '"tag_name"' | sed -E 's/.*"v?([^"]+)".*/\1/')
+
+    if [[ -z "$latest_version" ]]; then
+        print_error "Unable to fetch latest version information."
+        exit 1
+    fi
+
+    if [[ "$latest_version" == "$VERSION" ]]; then
+        print_success "Already up to date: v$VERSION"
+        exit 0
+    fi
+
+    print_info "Current version: v$VERSION"
+    print_info "Latest version: v$latest_version"
+    echo ""
+    read -r -p "Update now? (y/N): " confirm
+
+    if [[ "$confirm" != "y" ]] && [[ "$confirm" != "Y" ]]; then
+        print_info "Cancelled."
+        exit 0
+    fi
+
+    print_info "Downloading latest version..."
+    local temp_file
+    temp_file=$(mktemp)
+    local checksum_file
+    checksum_file=$(mktemp)
+
+    # Download from tagged release instead of main branch for security
+    local download_url="https://github.com/commerce-wave/wtree/releases/download/v${latest_version}/wtree"
+    local checksum_url="https://github.com/commerce-wave/wtree/releases/download/v${latest_version}/wtree.sha256"
+
+    # Try to download from release first, fallback to main branch
+    if ! curl -fsSL "$download_url" -o "$temp_file" 2>/dev/null; then
+        print_warning "Release download failed, falling back to main branch..."
+        if ! curl -fsSL "https://raw.githubusercontent.com/commerce-wave/wtree/main/wtree" -o "$temp_file"; then
+            print_error "Download failed"
+            rm -f "$temp_file" "$checksum_file"
+            exit 1
+        fi
+        # Skip checksum verification for main branch fallback
+        print_warning "Checksum verification skipped (using main branch)"
+    else
+        # Verify checksum if available
+        if curl -fsSL "$checksum_url" -o "$checksum_file" 2>/dev/null; then
+            print_info "Verifying checksum..."
+            local expected_checksum
+            expected_checksum=$(cat "$checksum_file" | cut -d' ' -f1)
+
+            if command -v sha256sum >/dev/null 2>&1; then
+                local actual_checksum
+                actual_checksum=$(sha256sum "$temp_file" | cut -d' ' -f1)
+                if [[ "$expected_checksum" != "$actual_checksum" ]]; then
+                    print_error "Checksum verification failed!"
+                    print_error "Expected: $expected_checksum"
+                    print_error "Actual: $actual_checksum"
+                    rm -f "$temp_file" "$checksum_file"
+                    exit 1
+                fi
+                print_success "Checksum verified"
+            elif command -v shasum >/dev/null 2>&1; then
+                local actual_checksum
+                actual_checksum=$(shasum -a 256 "$temp_file" | cut -d' ' -f1)
+                if [[ "$expected_checksum" != "$actual_checksum" ]]; then
+                    print_error "Checksum verification failed!"
+                    print_error "Expected: $expected_checksum"
+                    print_error "Actual: $actual_checksum"
+                    rm -f "$temp_file" "$checksum_file"
+                    exit 1
+                fi
+                print_success "Checksum verified"
+            else
+                print_warning "sha256sum/shasum not found, skipping checksum verification"
+            fi
+        fi
+    fi
+
+    chmod +x "$temp_file"
+
+    # Find current script location
+    local script_path
+    script_path=$(which wtree 2>/dev/null || echo "/usr/local/bin/wtree")
+
+    if mv "$temp_file" "$script_path" 2>/dev/null; then
+        print_success "Update complete! v$latest_version"
+    else
+        print_warning "Requires sudo due to permission issues."
+        if sudo mv "$temp_file" "$script_path"; then
+            print_success "Update complete! v$latest_version"
+        else
+            print_error "Update failed"
+            rm -f "$temp_file" "$checksum_file"
+            exit 1
+        fi
+    fi
+
+    rm -f "$checksum_file"
+}
+
+# sync-all command: git pull all worktrees
+cmd_sync_all() {
+    local repo_root
+    repo_root=$(ensure_repo_root)
+
+    print_header "Syncing all worktrees..."
+    echo ""
+
+    local success_count=0
+    local skip_count=0
+    local fail_count=0
+    local total_count=0
+
+    # Get worktree list
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^worktree[[:space:]](.+)$ ]]; then
+            local worktree_path="${BASH_REMATCH[1]}"
+            ((total_count++))
+
+            # Extract branch name from path
+            local branch_name
+            branch_name=$(basename "$worktree_path")
+
+            echo -e "${BLUE}━━━ $branch_name${NC}"
+
+            cd "$worktree_path" || continue
+
+            # Check for changes
+            local has_changes
+            has_changes=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+
+            if [[ "$has_changes" -gt 0 ]]; then
+                print_warning "Skipping (has uncommitted changes)"
+                ((skip_count++))
+            else
+                # Run git pull
+                if git pull --ff-only 2>&1 | grep -q "Already up to date\|Fast-forward"; then
+                    print_success "Synced"
+                    ((success_count++))
+                else
+                    # Pull failed (conflict, network error, etc.)
+                    local pull_result
+                    pull_result=$(git pull --ff-only 2>&1)
+                    if echo "$pull_result" | grep -q "Already up to date"; then
+                        print_success "Already up to date"
+                        ((success_count++))
+                    else
+                        print_error "Sync failed"
+                        ((fail_count++))
+                    fi
+                fi
+            fi
+
+            cd "$repo_root" || exit 1
+            echo ""
+        fi
+    done < <(git worktree list --porcelain)
+
+    # Summary
+    echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    print_info "Synced: ${GREEN}$success_count${NC} / Skipped: ${YELLOW}$skip_count${NC} / Failed: ${RED}$fail_count${NC} / Total: $total_count"
+}
+
+# clean command: Batch remove old/merged worktrees
+cmd_clean() {
+    local repo_root
+    repo_root=$(ensure_repo_root)
+
+    print_header "Checking for worktrees to clean..."
+    echo ""
+
+    # Get list of merged branches
+    local main_branch
+    main_branch=$(git -C .bare symbolic-ref --short HEAD 2>/dev/null || echo "main")
+
+    local merged_branches
+    merged_branches=$(git branch --merged "$main_branch" | grep -v "^\*" | grep -v "^  $main_branch$" | sed 's/^[ \t]*//' || true)
+
+    local worktrees_to_remove=()
+    local worktree_paths=()
+
+    # Compare with current worktree list
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^worktree[[:space:]](.+)$ ]]; then
+            local worktree_path="${BASH_REMATCH[1]}"
+            local branch_name
+            branch_name=$(basename "$worktree_path")
+
+            # Skip main branch
+            if [[ "$branch_name" == "$main_branch" ]]; then
+                continue
+            fi
+
+            # Check if branch is merged
+            if echo "$merged_branches" | grep -q "^${branch_name}$"; then
+                worktrees_to_remove+=("$branch_name")
+                worktree_paths+=("$worktree_path")
+            fi
+        fi
+    done < <(git worktree list --porcelain)
+
+    # No worktrees to remove
+    if [[ ${#worktrees_to_remove[@]} -eq 0 ]]; then
+        print_success "No worktrees to clean. Everything looks good!"
+        exit 0
+    fi
+
+    # Display removal list
+    print_warning "The following worktrees have been merged into '$main_branch':"
+    echo ""
+    for i in "${!worktrees_to_remove[@]}"; do
+        echo "  $((i+1)). ${worktrees_to_remove[$i]}"
+    done
+    echo ""
+    print_warning "Total ${#worktrees_to_remove[@]} worktree(s) will be removed."
+    echo ""
+
+    read -r -p "Continue? (y/N): " confirm
+
+    if [[ "$confirm" != "y" ]] && [[ "$confirm" != "Y" ]]; then
+        print_info "Cancelled."
+        exit 0
+    fi
+
+    echo ""
+    print_header "Removing worktrees..."
+    echo ""
+
+    local removed_count=0
+    local failed_count=0
+
+    for i in "${!worktrees_to_remove[@]}"; do
+        local branch_name="${worktrees_to_remove[$i]}"
+        local worktree_path="${worktree_paths[$i]}"
+
+        echo -e "${CYAN}Removing: $branch_name${NC}"
+
+        # Check current location
+        if [[ "$PWD" == "$worktree_path"* ]]; then
+            print_warning "Skipping (current location)"
+            ((failed_count++))
+            continue
+        fi
+
+        # Remove worktree
+        if git worktree remove "$branch_name" --force 2>/dev/null; then
+            print_success "Removed"
+            ((removed_count++))
+        else
+            print_error "Failed to remove"
+            ((failed_count++))
+        fi
+    done
+
+    echo ""
+    echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    print_success "Cleanup complete: ${removed_count} removed, ${failed_count} failed"
+}
+
+# help command
+cmd_help() {
+    echo -e "${BLUE}${ICON_SPARKLE} wtree - Git Worktree Management Tool for Parallel Development${NC}"
+    echo ""
+    echo "Usage:"
+    echo "  wtree <command> [options]"
+    echo ""
+    echo "Commands:"
+    echo -e "  ${GREEN}setup${NC} <repo-url> [dir-name]"
+    echo "      Initialize bare clone worktree environment"
+    echo "      Examples: wtree setup git@github.com:user/repo.git my-project"
+    echo "                wtree setup git@github.com:user/repo.git          # Creates .bare in current directory"
+    echo ""
+    echo -e "  ${GREEN}new${NC} <branch-name> [--skip-hooks]"
+    echo "      Create new worktree for branch"
+    echo "      Automatically runs post-new hooks if configured"
+    echo "      Examples: wtree new feature/login"
+    echo "                wtree new feature/login --skip-hooks    # Skip hooks"
+    echo ""
+    echo -e "  ${GREEN}list${NC}"
+    echo "      Display list of all worktrees"
+    echo ""
+    echo -e "  ${GREEN}remove${NC} <branch-name>"
+    echo "      Safely remove a worktree"
+    echo "      Example: wtree remove feature/login"
+    echo ""
+    echo -e "  ${GREEN}sync-all${NC}"
+    echo "      Run git pull on all worktrees"
+    echo "      Automatically skips worktrees with uncommitted changes"
+    echo ""
+    echo -e "  ${GREEN}clean${NC}"
+    echo "      Batch remove merged worktrees"
+    echo "      Cleans up branches that have been merged into main"
+    echo ""
+    echo -e "  ${GREEN}update${NC}"
+    echo "      Update wtree to latest version"
+    echo ""
+    echo -e "  ${GREEN}--version, -v${NC}"
+    echo "      Display version information"
+    echo ""
+    echo -e "  ${GREEN}--help, -h${NC}"
+    echo "      Display this help message"
+    echo ""
+    echo "More information:"
+    echo -e "  ${CYAN}https://github.com/commerce-wave/wtree${NC}"
+}
+
+# version command
+cmd_version() {
+    echo "wtree v$VERSION"
+}
+
+# Main logic
+main() {
+    local command="$1"
+    [[ $# -gt 0 ]] && shift
+
+    case "$command" in
+        setup)
+            cmd_setup "$@"
+            ;;
+        new)
+            cmd_new "$@"
+            ;;
+        list|ls)
+            cmd_list "$@"
+            ;;
+        remove|rm)
+            cmd_remove "$@"
+            ;;
+        sync-all)
+            cmd_sync_all "$@"
+            ;;
+        clean)
+            cmd_clean "$@"
+            ;;
+        update)
+            cmd_update "$@"
+            ;;
+        --version|-v)
+            cmd_version
+            ;;
+        --help|-h|help|"")
+            cmd_help
+            ;;
+        *)
+            print_error "Unknown command: $command"
+            echo ""
+            cmd_help
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"

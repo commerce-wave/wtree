@@ -1,0 +1,219 @@
+# wtree - Git Worktree Manager
+# .gitignore
+
+# ====================
+# Claude Code Related (ALWAYS INCLUDE)
+# ====================
+# Ensure Claude-related files are always committed
+!CLAUDE.md
+!.claude/
+!.claude/**
+!.clauderc
+!.claude.json
+
+# ====================
+# Operating System
+# ====================
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+
+# Linux
+*~
+.directory
+.Trash-*
+.nfs*
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+*.stackdump
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# ====================
+# Editors & IDEs
+# ====================
+
+# VSCode
+.vscode/
+*.code-workspace
+.history/
+
+# Vim
+[._]*.s[a-v][a-z]
+[._]*.sw[a-p]
+[._]s[a-rt-v][a-z]
+[._]ss[a-gi-z]
+[._]sw[a-p]
+Session.vim
+Sessionx.vim
+.netrwhist
+tags
+[._]*.un~
+
+# Emacs
+*~
+\#*\#
+/.emacs.desktop
+/.emacs.desktop.lock
+*.elc
+auto-save-list
+tramp
+.\#*
+
+# Sublime Text
+*.sublime-project
+*.sublime-workspace
+
+# JetBrains IDEs
+.idea/
+*.iml
+*.ipr
+*.iws
+.idea_modules/
+out/
+
+# ====================
+# Development & Testing
+# ====================
+
+# Test directories (wtree testing)
+test-repo/
+test-*/
+.test/
+tmp/
+temp/
+
+# Bare repositories created during testing
+.bare/
+*.bare/
+
+# Log files
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Backup files
+*.bak
+*.backup
+*.swp
+*.swo
+*~
+
+# Temporary files
+*.tmp
+.cache/
+.temp/
+
+# ====================
+# Build & Distribution
+# ====================
+
+# Compiled/Built files (if any build process is added later)
+dist/
+build/
+*.o
+*.so
+*.dylib
+
+# Archives
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.rar
+*.7z
+
+# ====================
+# Package Managers
+# ====================
+
+# Node.js (for documentation tools if used)
+node_modules/
+package-lock.json
+yarn.lock
+.npm
+.eslintcache
+
+# Python (for documentation/testing tools if used)
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv
+
+# ====================
+# Version Control
+# ====================
+
+# Git
+*.orig
+*.rej
+
+# ====================
+# Documentation Build
+# ====================
+
+# Generated documentation
+_site/
+.jekyll-cache/
+.jekyll-metadata
+
+# ====================
+# Security & Credentials
+# ====================
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Credentials
+*.pem
+*.key
+*.cert
+credentials.json
+secrets.yml
+
+# ====================
+# Project Specific
+# ====================
+
+# wtree configuration (for local testing)
+.wtreerc.local
+.wtreerc.test
+
+# Coverage reports (if tests are added)
+coverage/
+*.coverage
+.nyc_output/
+
+# Benchmarks
+benchmarks/results/
+CLAUDE.md
+.claude/settings.local.json
