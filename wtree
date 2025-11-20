@@ -5,7 +5,7 @@ set -e
 # wtree - Git Worktree Management Tool for Parallel Development
 # Repository: https://github.com/commerce-wave/wtree
 
-VERSION="1.0.0"
+VERSION="1.0.1"
 
 # Color definitions
 RED='\033[0;31m'
