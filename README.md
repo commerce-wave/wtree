@@ -31,6 +31,20 @@ Ready to use immediately after installation:
 wtree --version
 ```
 
+### Uninstallation
+
+To remove wtree from your system:
+
+```bash
+wtree uninstall
+```
+
+This will remove:
+- The wtree executable from `/usr/local/bin/wtree`
+- Global configuration file (`~/.wtreerc`) if it exists
+
+Note: Your worktree environments and project-specific `.wtreerc` files will remain intact.
+
 ## 🚀 Quick Start
 
 ### 1. Set Up New Project Environment
@@ -98,6 +112,7 @@ If there are uncommitted changes, you'll be provided with options to handle them
 | `wtree sync-all [--skip-hooks]` | Run git pull on all worktrees |
 | `wtree clean` | Batch remove merged worktrees |
 | `wtree update` | Update wtree to latest version |
+| `wtree uninstall` | Uninstall wtree from the system |
 | `wtree --help` | Show help message |
 | `wtree --version` | Show version information |
 
