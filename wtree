@@ -956,6 +956,9 @@ cmd_help() {
     echo -e "  ${GREEN}update${NC}"
     echo "      Update wtree to latest version"
     echo ""
+    echo -e "  ${GREEN}uninstall${NC}"
+    echo "      Uninstall wtree from the system"
+    echo ""
     echo -e "  ${GREEN}--version, -v${NC}"
     echo "      Display version information"
     echo ""
@@ -964,6 +967,76 @@ cmd_help() {
     echo ""
     echo "More information:"
     echo -e "  ${CYAN}https://github.com/commerce-wave/wtree${NC}"
+}
+
+# uninstall command: Remove wtree from system
+cmd_uninstall() {
+    print_header "Uninstalling wtree..."
+    echo ""
+
+    # Find current script location
+    local script_path
+    script_path=$(which wtree 2>/dev/null || echo "/usr/local/bin/wtree")
+
+    if [[ ! -f "$script_path" ]]; then
+        print_error "wtree is not installed or cannot be found."
+        exit 1
+    fi
+
+    # Check for global config
+    local has_global_config=false
+    if [[ -f "$HOME/.wtreerc" ]]; then
+        has_global_config=true
+    fi
+
+    # Display what will be removed
+    print_warning "The following will be removed:"
+    echo ""
+    echo "  - wtree executable: $script_path"
+    if [[ "$has_global_config" == true ]]; then
+        echo "  - Global config: $HOME/.wtreerc"
+    fi
+    echo ""
+    print_info "Note: Project-specific .wtreerc files and worktree environments will NOT be removed."
+    echo ""
+
+    read -r -p "Continue with uninstallation? (y/N): " confirm
+
+    if [[ "$confirm" != "y" ]] && [[ "$confirm" != "Y" ]]; then
+        print_info "Cancelled."
+        exit 0
+    fi
+
+    echo ""
+    print_info "Removing wtree..."
+
+    # Remove executable
+    if rm "$script_path" 2>/dev/null; then
+        print_success "Removed: $script_path"
+    else
+        print_warning "Requires sudo due to permission issues."
+        if sudo rm "$script_path"; then
+            print_success "Removed: $script_path"
+        else
+            print_error "Failed to remove executable"
+            exit 1
+        fi
+    fi
+
+    # Remove global config if exists
+    if [[ "$has_global_config" == true ]]; then
+        if rm "$HOME/.wtreerc" 2>/dev/null; then
+            print_success "Removed: $HOME/.wtreerc"
+        else
+            print_warning "Failed to remove global config file"
+        fi
+    fi
+
+    echo ""
+    print_success "wtree has been uninstalled successfully!"
+    echo ""
+    print_info "Thank you for using wtree. Your worktree environments remain intact."
+    print_info "To reinstall: curl -fsSL https://raw.githubusercontent.com/commerce-wave/wtree/main/install.sh | bash"
 }
 
 # version command
@@ -1000,6 +1073,9 @@ main() {
             ;;
         update)
             cmd_update "$@"
+            ;;
+        uninstall)
+            cmd_uninstall "$@"
             ;;
         --version|-v)
             cmd_version
