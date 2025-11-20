@@ -46,7 +46,7 @@ print_info() {
 }
 
 print_header() {
-    echo -e "${BLUE}${ICON_ROCKET} $1${NC}"
+    echo -e "${CYAN}${ICON_ROCKET} $1${NC}"
 }
 
 # Find repository root
@@ -392,8 +392,8 @@ cmd_list() {
     echo ""
 
     # Table header
-    printf "%b%-30s %-15s %-50s%b\n" "${BLUE}" "Branch" "Status" "Path" "${NC}"
-    printf "%b%-30s %-15s %-50s%b\n" "${BLUE}" "$(printf '%.0s─' {1..30})" "$(printf '%.0s─' {1..15})" "$(printf '%.0s─' {1..50})" "${NC}"
+    printf "%b%-30s %-15s %-50s%b\n" "${CYAN}" "Branch" "Status" "Path" "${NC}"
+    printf "%b%-30s %-15s %-50s%b\n" "${CYAN}" "$(printf '%.0s─' {1..30})" "$(printf '%.0s─' {1..15})" "$(printf '%.0s─' {1..50})" "${NC}"
 
     # Parse worktree information
     git worktree list --porcelain | awk -v cyan="$CYAN" -v green="$GREEN" -v yellow="$YELLOW" -v nc="$NC" -v current_dir="$PWD" '
@@ -642,8 +642,110 @@ cmd_update() {
     rm -f "$checksum_file"
 }
 
+# sync command: git pull specific worktree
+cmd_sync() {
+    local branch_name="$1"
+    local skip_hooks="false"
+
+    # Parse flags
+    shift
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --skip-hooks)
+                skip_hooks="true"
+                shift
+                ;;
+            *)
+                shift
+                ;;
+        esac
+    done
+
+    if [[ -z "$branch_name" ]]; then
+        print_error "Usage: wtree sync <branch-name> [--skip-hooks]"
+        echo "Example: wtree sync feature/user-auth"
+        exit 1
+    fi
+
+    # Validate branch name using git check-ref-format
+    if ! git check-ref-format "refs/heads/$branch_name" 2>/dev/null; then
+        print_error "Invalid branch name: $branch_name"
+        exit 1
+    fi
+
+    local repo_root
+    repo_root=$(ensure_repo_root)
+
+    # Check if worktree exists
+    local worktree_path="$repo_root/$branch_name"
+    if [[ ! -d "$worktree_path" ]]; then
+        print_error "Worktree does not exist: $branch_name"
+        exit 1
+    fi
+
+    print_header "Syncing worktree: $branch_name"
+    echo ""
+
+    cd "$worktree_path" || exit 1
+
+    # Check for uncommitted changes
+    local has_changes
+    has_changes=$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')
+
+    if [[ "$has_changes" -gt 0 ]]; then
+        print_error "Cannot sync: worktree has uncommitted changes"
+        echo ""
+        git status --short
+        echo ""
+        print_info "Commit or stash your changes first"
+        exit 1
+    fi
+
+    # Run git pull
+    print_info "Running git pull..."
+    local pull_result
+    pull_result=$(git pull --ff-only 2>&1)
+    local pull_status=$?
+
+    if [[ $pull_status -eq 0 ]]; then
+        if echo "$pull_result" | grep -q "Already up to date"; then
+            print_success "Already up to date"
+        elif echo "$pull_result" | grep -q "Fast-forward"; then
+            print_success "Synced successfully"
+            echo ""
+
+            # Run post-pull hooks only on successful pull with changes
+            run_hooks "post-pull" "$worktree_path" "$branch_name" "$skip_hooks"
+        else
+            print_success "Synced successfully"
+        fi
+    else
+        print_error "Sync failed"
+        echo ""
+        echo "$pull_result"
+        exit 1
+    fi
+
+    cd "$repo_root" || exit 1
+}
+
 # sync-all command: git pull all worktrees
 cmd_sync_all() {
+    local skip_hooks="false"
+
+    # Parse flags
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --skip-hooks)
+                skip_hooks="true"
+                shift
+                ;;
+            *)
+                shift
+                ;;
+        esac
+    done
+
     local repo_root
     repo_root=$(ensure_repo_root)
 
@@ -665,7 +767,7 @@ cmd_sync_all() {
             local branch_name
             branch_name=$(basename "$worktree_path")
 
-            echo -e "${BLUE}━━━ $branch_name${NC}"
+            echo -e "${CYAN}━━━ $branch_name${NC}"
 
             cd "$worktree_path" || continue
 
@@ -678,20 +780,27 @@ cmd_sync_all() {
                 ((skip_count++))
             else
                 # Run git pull
-                if git pull --ff-only 2>&1 | grep -q "Already up to date\|Fast-forward"; then
-                    print_success "Synced"
-                    ((success_count++))
-                else
-                    # Pull failed (conflict, network error, etc.)
-                    local pull_result
-                    pull_result=$(git pull --ff-only 2>&1)
+                local pull_result
+                pull_result=$(git pull --ff-only 2>&1)
+                local pull_status=$?
+
+                if [[ $pull_status -eq 0 ]]; then
                     if echo "$pull_result" | grep -q "Already up to date"; then
                         print_success "Already up to date"
                         ((success_count++))
+                    elif echo "$pull_result" | grep -q "Fast-forward"; then
+                        print_success "Synced"
+                        ((success_count++))
+
+                        # Run post-pull hooks only on successful pull with changes
+                        run_hooks "post-pull" "$worktree_path" "$branch_name" "$skip_hooks"
                     else
-                        print_error "Sync failed"
-                        ((fail_count++))
+                        print_success "Synced"
+                        ((success_count++))
                     fi
+                else
+                    print_error "Sync failed"
+                    ((fail_count++))
                 fi
             fi
 
@@ -701,7 +810,7 @@ cmd_sync_all() {
     done < <(git worktree list --porcelain)
 
     # Summary
-    echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     print_info "Synced: ${GREEN}$success_count${NC} / Skipped: ${YELLOW}$skip_count${NC} / Failed: ${RED}$fail_count${NC} / Total: $total_count"
 }
 
@@ -797,13 +906,13 @@ cmd_clean() {
     done
 
     echo ""
-    echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     print_success "Cleanup complete: ${removed_count} removed, ${failed_count} failed"
 }
 
 # help command
 cmd_help() {
-    echo -e "${BLUE}${ICON_SPARKLE} wtree - Git Worktree Management Tool for Parallel Development${NC}"
+    echo -e "${CYAN}${ICON_SPARKLE} wtree - Git Worktree Management Tool for Parallel Development${NC}"
     echo ""
     echo "Usage:"
     echo "  wtree <command> [options]"
@@ -827,9 +936,18 @@ cmd_help() {
     echo "      Safely remove a worktree"
     echo "      Example: wtree remove feature/login"
     echo ""
-    echo -e "  ${GREEN}sync-all${NC}"
+    echo -e "  ${GREEN}sync${NC} <branch-name> [--skip-hooks]"
+    echo "      Run git pull on a specific worktree"
+    echo "      Automatically runs post-pull hooks if configured"
+    echo "      Examples: wtree sync feature/login"
+    echo "                wtree sync feature/login --skip-hooks    # Skip hooks"
+    echo ""
+    echo -e "  ${GREEN}sync-all${NC} [--skip-hooks]"
     echo "      Run git pull on all worktrees"
     echo "      Automatically skips worktrees with uncommitted changes"
+    echo "      Automatically runs post-pull hooks if configured"
+    echo "      Examples: wtree sync-all"
+    echo "                wtree sync-all --skip-hooks              # Skip hooks"
     echo ""
     echo -e "  ${GREEN}clean${NC}"
     echo "      Batch remove merged worktrees"
@@ -870,6 +988,9 @@ main() {
             ;;
         remove|rm)
             cmd_remove "$@"
+            ;;
+        sync)
+            cmd_sync "$@"
             ;;
         sync-all)
             cmd_sync_all "$@"

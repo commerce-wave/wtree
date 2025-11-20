@@ -94,7 +94,8 @@ If there are uncommitted changes, you'll be provided with options to handle them
 | `wtree new <branch> [--skip-hooks]` | Create new worktree for branch |
 | `wtree list` | Display all worktrees with status |
 | `wtree remove <branch>` | Safely remove a worktree |
-| `wtree sync-all` | Run git pull on all worktrees |
+| `wtree sync <branch> [--skip-hooks]` | Run git pull on a specific worktree |
+| `wtree sync-all [--skip-hooks]` | Run git pull on all worktrees |
 | `wtree clean` | Batch remove merged worktrees |
 | `wtree update` | Update wtree to latest version |
 | `wtree --help` | Show help message |
@@ -104,7 +105,7 @@ For detailed command documentation, see individual command help: `wtree <command
 
 ## 🎣 Hook System
 
-Create a `.wtreerc` file to automatically run commands when creating worktrees:
+Create a `.wtreerc` file to automatically run commands when creating worktrees or syncing:
 
 ```json
 {
@@ -112,10 +113,18 @@ Create a `.wtreerc` file to automatically run commands when creating worktrees:
     "post-new": [
       "npm install",
       "cp ../main/.env.local ./.env.local"
+    ],
+    "post-pull": [
+      "npm install",
+      "npm run build:types"
     ]
   }
 }
 ```
+
+**Available Hooks:**
+- `post-new`: Runs after creating a new worktree
+- `post-pull`: Runs after successful git pull (triggered by `sync`/`sync-all`)
 
 Place `.wtreerc` in your repository root and commit it to share with your team.
 
@@ -164,10 +173,10 @@ code feature/backend-api
 ```bash
 # Run independent Claude Code sessions in each worktree
 cd my-project/feature/auth
-claude-code  # Develop authentication features
+claude  # Develop authentication features
 
 cd ../feature/payment
-claude-code  # Develop payment features
+claude  # Develop payment features
 ```
 
 Since each worktree is an independent working directory:

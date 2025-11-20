@@ -51,10 +51,13 @@ my-backend/                    ← Worktree parent directory (Git working tree)
 
 **`post-new`**: Executed immediately after worktree creation
 
+**`post-pull`**: Executed after successful git pull (only when changes are pulled)
+- Triggered by: `wtree sync <branch>` and `wtree sync-all`
+
 ## Environment Variables
 
 Variables available in hook commands:
-- `$BRANCH`: Created branch name
+- `$BRANCH`: Branch name
 - `$WORKTREE_PATH`: Full worktree path
 
 ## Enhanced JSON Parsing
@@ -78,7 +81,9 @@ sudo yum install jq
 
 **Note**: wtree works without `jq`, but falls back to basic grep-based parsing which has limitations with complex configurations
 
-## Execution Example
+## Execution Examples
+
+### post-new Hook Example
 
 ```bash
 $ wtree new feature/payment
@@ -105,11 +110,58 @@ $ wtree new feature/payment
   cd feature/payment
 ```
 
+### post-pull Hook Example
+
+```bash
+$ wtree sync feature/payment
+
+🚀 Syncing worktree: feature/payment
+
+ℹ️  Running git pull...
+✅ Synced successfully
+
+ℹ️  Running hooks: post-pull
+
+[1] npm install
+added 5 packages in 2s
+✅ Done
+
+[2] npm run build:types
+> build:types
+> tsc --emitDeclarationOnly
+✅ Done
+```
+
+```bash
+$ wtree sync-all
+
+🚀 Syncing all worktrees...
+
+━━━ main
+✅ Already up to date
+
+━━━ feature/payment
+✅ Synced
+
+ℹ️  Running hooks: post-pull
+
+[1] npm install
+✅ Done
+
+[2] npm run build:types
+✅ Done
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ℹ️  Synced: 2 / Skipped: 0 / Failed: 0 / Total: 2
+```
+
 ## Skipping Hooks
 
 When you don't want to execute hooks:
 ```bash
 wtree new feature/quick-test --skip-hooks
+wtree sync feature/payment --skip-hooks
+wtree sync-all --skip-hooks
 ```
 
 ## Practical Examples
@@ -122,6 +174,10 @@ wtree new feature/quick-test --skip-hooks
       "npm install",
       "npm run build",
       "cp ../main/.env.local ./.env.local"
+    ],
+    "post-pull": [
+      "npm install",
+      "npm run build:types"
     ]
   }
 }
@@ -135,6 +191,9 @@ wtree new feature/quick-test --skip-hooks
       "python -m venv venv",
       "source venv/bin/activate && pip install -r requirements.txt",
       "cp ../main/.env ./.env"
+    ],
+    "post-pull": [
+      "source venv/bin/activate && pip install -r requirements.txt"
     ]
   }
 }
@@ -148,6 +207,10 @@ wtree new feature/quick-test --skip-hooks
       "go mod download",
       "go build ./...",
       "cp ../main/.env ./.env"
+    ],
+    "post-pull": [
+      "go mod download",
+      "go build ./..."
     ]
   }
 }
