@@ -5,11 +5,11 @@
 # Claude Code Related (ALWAYS INCLUDE)
 # ====================
 # Ensure Claude-related files are always committed
-!CLAUDE.md
-!.claude/
-!.claude/**
-!.clauderc
-!.claude.json
+CLAUDE.md
+.claude/
+.claude/**
+.clauderc
+.claude.json
 
 # ====================
 # Operating System
@@ -215,5 +215,3 @@ coverage/
 
 # Benchmarks
 benchmarks/results/
-CLAUDE.md
-.claude/settings.local.json
