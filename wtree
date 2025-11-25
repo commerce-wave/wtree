@@ -5,7 +5,7 @@ set -e
 # wtree - Git Worktree Management Tool for Parallel Development
 # Repository: https://github.com/commerce-wave/wtree
 
-VERSION="1.0.1"
+VERSION="1.0.2"
 
 # Color definitions
 RED='\033[0;31m'
@@ -83,12 +83,12 @@ find_bare_repo() {
 }
 
 # Helper function to ensure we're in a valid wtree environment and cd to repo root
+# Validates that the current directory is within a wtree-managed repository
 # Returns the repo root path or exits with error
 ensure_repo_root() {
     local bare_repo
     if ! bare_repo=$(find_bare_repo); then
-        print_error "Git worktree environment not found."
-        print_info "Please run 'wtree setup' first to initialize the environment."
+        print_error "Not in a wtree environment. Run 'wtree setup <repo-url>' first."
         exit 1
     fi
 
@@ -145,11 +145,12 @@ cmd_setup() {
 
     # 2. Bare Clone
     print_info "Downloading Git repository (bare clone)..."
-    local clone_error
-    clone_error=$(git clone --bare "$repo_url" .bare 2>&1)
-    if [[ $? -ne 0 ]]; then
-        print_error "Git clone failed. Please check the repository URL."
-        echo "$clone_error" | grep -v "^$" | head -5
+    if ! git clone --bare "$repo_url" .bare 2>&1; then
+        print_error "Failed to clone repository. Please check:"
+        echo "  - Repository URL is correct"
+        echo "  - You have access to the repository"
+        echo "  - Network connection is available"
+
         if [[ "$use_current_dir" == false ]]; then
             cd ..
             rm -rf "$dir_name"
@@ -163,6 +164,12 @@ cmd_setup() {
     # 4. Configure remote fetch
     cd .bare || exit 1
     git config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
+
+    # Fetch to populate remote-tracking branches
+    print_info "Fetching remote branches..."
+    if ! git fetch origin 2>&1; then
+        print_warning "Failed to fetch remote branches"
+    fi
     cd ..
 
     # 5. Create main worktree
@@ -170,8 +177,48 @@ cmd_setup() {
     branch_name=$(git -C .bare symbolic-ref --short HEAD 2>/dev/null || echo "main")
 
     print_info "Creating main branch ($branch_name) worktree..."
-    if ! git worktree add "$branch_name" 2>/dev/null; then
-        print_warning "Failed to create main branch worktree. Please create it manually."
+
+    # Check if remote branch exists and set up tracking
+    if git show-ref --verify --quiet "refs/remotes/origin/$branch_name"; then
+        # Remote branch exists - track it
+        if ! git worktree add "$branch_name" 2>/dev/null; then
+            print_warning "Failed to create main branch worktree"
+            print_info "Run manually: git worktree add $branch_name"
+        else
+            # Set up tracking
+            print_info "Setting up tracking for $branch_name..."
+            if (cd "$branch_name" && git branch --set-upstream-to="origin/$branch_name" 2>/dev/null); then
+                # Pull latest changes to ensure main branch is up to date
+                print_info "Pulling latest changes for $branch_name..."
+                local pull_result
+                local pull_status
+
+                set +e  # Temporarily disable exit on error
+                pull_result=$(cd "$branch_name" && git pull --ff-only 2>&1)
+                pull_status=$?
+                set -e  # Re-enable
+
+                if [[ $pull_status -eq 0 ]]; then
+                    print_success "Main branch is up to date"
+                else
+                    print_warning "Failed to pull latest changes, but worktree was created"
+                fi
+            else
+                print_warning "Failed to set up tracking, but worktree was created"
+            fi
+        fi
+    else
+        # No remote branch - create without tracking
+        if ! git worktree add "$branch_name" 2>/dev/null; then
+            print_warning "Failed to create main branch worktree"
+            print_info "Run manually: git worktree add $branch_name"
+        else
+            # Worktree created but without tracking - set it up manually
+            print_warning "Remote branch '$branch_name' not found. Worktree created without tracking."
+            print_info "To set up tracking after pushing:"
+            echo -e "  ${CYAN}cd $branch_name${NC}"
+            echo -e "  ${CYAN}git push -u origin $branch_name${NC}"
+        fi
     fi
 
     print_success "Setup complete!"
@@ -245,8 +292,15 @@ run_hooks() {
     if command -v jq >/dev/null 2>&1; then
         hooks=$(jq -r ".hooks.\"$hook_name\"[]? // empty" "$config_file" 2>/dev/null)
     else
-        # Fallback to grep-based parsing (fragile but works for simple cases)
-        # Note: Consider installing jq for more reliable JSON parsing
+        # Fallback to grep-based parsing for simple .wtreerc files
+        # This is a simple pattern match that works for basic JSON structures:
+        # {
+        #   "hooks": {
+        #     "post-new": ["cmd1", "cmd2"]
+        #   }
+        # }
+        # Limitations: Does not handle nested objects, escaped quotes, or complex JSON
+        # For production use or complex configs, install jq: brew install jq (macOS) or apt-get install jq (Linux)
         hooks=$(grep -A 200 "\"$hook_name\"" "$config_file" 2>/dev/null | grep -o '"[^"]*"' | sed 's/"//g' | grep -v "$hook_name" | grep -v "hooks" | grep -v "post-new")
     fi
 
@@ -259,9 +313,10 @@ run_hooks() {
 
     cd "$worktree_path" || return 1
 
-    # Execute each command
+    # Execute each command from the hooks array
     local command_count=0
     while IFS= read -r cmd; do
+        # Skip empty lines and JSON syntax characters (for non-jq fallback parsing)
         [[ -z "$cmd" ]] && continue
         [[ "$cmd" == "{" ]] && continue
         [[ "$cmd" == "}" ]] && continue
@@ -270,7 +325,8 @@ run_hooks() {
 
         ((command_count++))
 
-        # Substitute environment variables
+        # Substitute environment variables in the command string
+        # Allows commands to use $BRANCH and $WORKTREE_PATH placeholders
         cmd="${cmd//\$BRANCH/$branch_name}"
         cmd="${cmd//\$WORKTREE_PATH/$worktree_path}"
 
@@ -348,30 +404,27 @@ cmd_new() {
     if [[ "$remote_exists" -gt 0 ]]; then
         # Remote branch exists
         print_info "Checking out remote branch 'origin/$branch_name'..."
-        local error_msg
-        error_msg=$(git worktree add "$branch_name" "origin/$branch_name" 2>&1)
-        if [[ $? -eq 0 ]]; then
-            print_success "Worktree created!"
-        else
+        if ! git worktree add "$branch_name" "origin/$branch_name" 2>&1; then
             print_error "Failed to create worktree"
-            echo "$error_msg" | grep -v "^$" | head -5
             exit 1
         fi
+        print_success "Worktree created!"
     else
         # Create new branch
         print_info "Creating new branch '$branch_name'..."
         local base_branch
         base_branch=$(git -C .bare symbolic-ref --short HEAD 2>/dev/null || echo "main")
 
-        local error_msg
-        error_msg=$(git worktree add -b "$branch_name" "$branch_name" "$base_branch" 2>&1)
-        if [[ $? -eq 0 ]]; then
-            print_success "Worktree created!"
-        else
+        if ! git worktree add -b "$branch_name" "$branch_name" "$base_branch" 2>&1; then
             print_error "Failed to create worktree"
-            echo "$error_msg" | grep -v "^$" | head -5
             exit 1
         fi
+        print_success "Worktree created!"
+
+        # Helpful message for new branches
+        echo ""
+        print_info "This is a new branch. To push and set up tracking:"
+        echo -e "  ${CYAN}git push -u origin $branch_name${NC}"
     fi
 
     # Run hooks
@@ -397,7 +450,7 @@ cmd_list() {
 
     # Parse worktree information
     git worktree list --porcelain | awk -v cyan="$CYAN" -v green="$GREEN" -v yellow="$YELLOW" -v nc="$NC" -v current_dir="$PWD" '
-    BEGIN { worktree=""; branch=""; detached=0; }
+    BEGIN { worktree=""; branch=""; detached=0; bare=0; }
     /^worktree / {
         worktree = substr($0, 10);
     }
@@ -413,8 +466,11 @@ cmd_list() {
         detached = 1;
         branch = "detached";
     }
+    /^bare/ {
+        bare = 1;
+    }
     /^$/ {
-        if (worktree != "") {
+        if (worktree != "" && !bare) {
             # Display shortened path
             display_path = worktree;
             if (index(worktree, current_dir) == 1) {
@@ -437,10 +493,12 @@ cmd_list() {
             }
 
             printf "%-30s %-15s %-50s\n", branch marker, status, display_path;
-
-            worktree = "";
-            branch = "";
         }
+
+        # Reset for next worktree
+        worktree = "";
+        branch = "";
+        bare = 0;
     }
     '
 
@@ -572,10 +630,11 @@ cmd_update() {
     checksum_file=$(mktemp)
 
     # Download from tagged release instead of main branch for security
+    # Releases should include SHA256 checksums for verification
     local download_url="https://github.com/commerce-wave/wtree/releases/download/v${latest_version}/wtree"
     local checksum_url="https://github.com/commerce-wave/wtree/releases/download/v${latest_version}/wtree.sha256"
 
-    # Try to download from release first, fallback to main branch
+    # Try to download from release first, fallback to main branch if release unavailable
     if ! curl -fsSL "$download_url" -o "$temp_file" 2>/dev/null; then
         print_warning "Release download failed, falling back to main branch..."
         if ! curl -fsSL "https://raw.githubusercontent.com/commerce-wave/wtree/main/wtree" -o "$temp_file"; then
@@ -586,12 +645,13 @@ cmd_update() {
         # Skip checksum verification for main branch fallback
         print_warning "Checksum verification skipped (using main branch)"
     else
-        # Verify checksum if available
+        # Verify checksum if available (provides security against tampering)
         if curl -fsSL "$checksum_url" -o "$checksum_file" 2>/dev/null; then
             print_info "Verifying checksum..."
             local expected_checksum
             expected_checksum=$(cat "$checksum_file" | cut -d' ' -f1)
 
+            # Try sha256sum first (Linux), then shasum (macOS)
             if command -v sha256sum >/dev/null 2>&1; then
                 local actual_checksum
                 actual_checksum=$(sha256sum "$temp_file" | cut -d' ' -f1)
@@ -645,9 +705,17 @@ cmd_update() {
 # sync command: git pull specific worktree
 cmd_sync() {
     local branch_name="$1"
+
+    # Check argument first
+    if [[ -z "$branch_name" ]]; then
+        print_error "Usage: wtree sync <branch-name> [--skip-hooks]"
+        echo "Example: wtree sync feature/user-auth"
+        exit 1
+    fi
+
     local skip_hooks="false"
 
-    # Parse flags
+    # Parse flags (shift is now safe because we know $1 exists)
     shift
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -660,12 +728,6 @@ cmd_sync() {
                 ;;
         esac
     done
-
-    if [[ -z "$branch_name" ]]; then
-        print_error "Usage: wtree sync <branch-name> [--skip-hooks]"
-        echo "Example: wtree sync feature/user-auth"
-        exit 1
-    fi
 
     # Validate branch name using git check-ref-format
     if ! git check-ref-format "refs/heads/$branch_name" 2>/dev/null; then
@@ -704,8 +766,12 @@ cmd_sync() {
     # Run git pull
     print_info "Running git pull..."
     local pull_result
+    local pull_status
+
+    set +e  # Temporarily disable exit on error
     pull_result=$(git pull --ff-only 2>&1)
-    local pull_status=$?
+    pull_status=$?
+    set -e  # Re-enable
 
     if [[ $pull_status -eq 0 ]]; then
         if echo "$pull_result" | grep -q "Already up to date"; then
@@ -722,7 +788,20 @@ cmd_sync() {
     else
         print_error "Sync failed"
         echo ""
-        echo "$pull_result"
+
+        # Check if it's a tracking branch issue
+        if echo "$pull_result" | grep -q "no tracking information"; then
+            print_info "No tracking branch set up. To fix:"
+            echo ""
+            echo "  If branch exists on remote:"
+            echo "    git branch --set-upstream-to=origin/$branch_name"
+            echo ""
+            echo "  If this is a new branch, push it first:"
+            echo "    git push -u origin $branch_name"
+        else
+            # Show other errors as-is
+            echo "$pull_result"
+        fi
         exit 1
     fi
 
@@ -761,6 +840,12 @@ cmd_sync_all() {
     while IFS= read -r line; do
         if [[ "$line" =~ ^worktree[[:space:]](.+)$ ]]; then
             local worktree_path="${BASH_REMATCH[1]}"
+
+            # Skip .bare directory (bare repository)
+            if [[ "$worktree_path" == *"/.bare" ]]; then
+                continue
+            fi
+
             ((total_count++))
 
             # Extract branch name from path
@@ -781,8 +866,12 @@ cmd_sync_all() {
             else
                 # Run git pull
                 local pull_result
+                local pull_status
+
+                set +e  # Temporarily disable exit on error
                 pull_result=$(git pull --ff-only 2>&1)
-                local pull_status=$?
+                pull_status=$?
+                set -e  # Re-enable
 
                 if [[ $pull_status -eq 0 ]]; then
                     if echo "$pull_result" | grep -q "Already up to date"; then
@@ -799,8 +888,22 @@ cmd_sync_all() {
                         ((success_count++))
                     fi
                 else
-                    print_error "Sync failed"
-                    ((fail_count++))
+                    # Check if it's a tracking branch issue
+                    if echo "$pull_result" | grep -q "no tracking information"; then
+                        print_info "No tracking branch (skipped)"
+                        echo "  To set up tracking:"
+                        echo "    git branch --set-upstream-to=origin/$branch_name"
+                        echo "  Or push with tracking:"
+                        echo "    git push -u origin $branch_name"
+                        ((skip_count++))
+                    else
+                        print_error "Sync failed"
+                        if [[ -n "$pull_result" ]]; then
+                            # Show other errors
+                            echo "$pull_result" | sed 's/^/  /'
+                        fi
+                        ((fail_count++))
+                    fi
                 fi
             fi
 
