@@ -107,7 +107,7 @@ main() {
     echo -e "  wtree list"
     echo ""
     echo "Help: wtree --help"
-    echo "Docs: ${CYAN}https://github.com/commerce-wave/wtree${NC}"
+    echo -e "Docs: ${CYAN}https://github.com/commerce-wave/wtree${NC}"
     echo ""
 }
 
