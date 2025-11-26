@@ -350,6 +350,26 @@ run_hooks() {
     cd "$repo_root" || return 1
 }
 
+# Clean up empty parent directories after worktree removal
+cleanup_empty_parents() {
+    local worktree_path="$1"
+    local repo_root="$2"
+
+    local parent_dir
+    parent_dir=$(dirname "$worktree_path")
+
+    # Keep removing empty parent directories until we hit repo_root
+    while [[ "$parent_dir" != "$repo_root" && "$parent_dir" != "/" ]]; do
+        # Check if directory exists and is empty
+        if [[ -d "$parent_dir" ]] && [[ -z "$(ls -A "$parent_dir")" ]]; then
+            rmdir "$parent_dir" 2>/dev/null || break
+            parent_dir=$(dirname "$parent_dir")
+        else
+            break
+        fi
+    done
+}
+
 # new command: Create new worktree
 cmd_new() {
     local branch_name="$1"
@@ -566,6 +586,7 @@ cmd_remove() {
                     print_success "Changes stashed"
                     cd "$repo_root" || exit 1
                     git worktree remove "$branch_name"
+                    cleanup_empty_parents "$worktree_path" "$repo_root"
                     print_success "Worktree removed."
                 else
                     print_error "Failed to stash changes"
@@ -576,6 +597,7 @@ cmd_remove() {
                 print_warning "Force removing..."
                 cd "$repo_root" || exit 1
                 git worktree remove --force "$branch_name"
+                cleanup_empty_parents "$worktree_path" "$repo_root"
                 print_success "Worktree removed."
                 ;;
             3)
@@ -592,6 +614,7 @@ cmd_remove() {
         print_info "No changes detected. Removing worktree..."
         cd "$repo_root" || exit 1
         git worktree remove "$branch_name"
+        cleanup_empty_parents "$worktree_path" "$repo_root"
         print_success "Worktree removed."
     fi
 }
@@ -1000,6 +1023,7 @@ cmd_clean() {
 
         # Remove worktree
         if git worktree remove "$branch_name" --force 2>/dev/null; then
+            cleanup_empty_parents "$worktree_path" "$repo_root"
             print_success "Removed"
             ((removed_count++))
         else
